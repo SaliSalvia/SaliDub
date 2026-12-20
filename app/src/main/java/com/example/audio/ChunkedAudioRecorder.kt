@@ -214,6 +214,9 @@ class ChunkedAudioRecorder(
                         }
 
                         val read = recorder.read(readBuf, 0, readBuf.size)
+                        if (read < 0) {
+                            error("خطای سخت‌افزار میکروفون (کد $read)")
+                        }
                         if (read > 1) {
                             val usable = read - (read % 2)
                             out.write(readBuf, 0, usable)
@@ -280,9 +283,42 @@ class ChunkedAudioRecorder(
                     }
                     out.flush()
                     runCatching { out.fd.sync() }
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    // ViewModel cleared / app closing: keep the last saved checkpoint in Room.
+                    runCatching { out.flush() }
+                    throw c
                 } catch (t: Throwable) {
+                    // Keep whatever was captured safe so crash recovery can resume it.
+                    runCatching { out.flush() }
+                    runCatching { out.fd.sync() }
                     val msg = t.localizedMessage ?: "خطا در ضبط صدا"
-                    _state.value = _state.value.copy(errorMessage = msg)
+                    if (totalBytes > 0L) {
+                        runCatching {
+                            val elapsedMs = WavUtils.pcmBytesToDurationMs(totalBytes)
+                            onCheckpoint(
+                                CrashRecoveryManifestEntity(
+                                    id = 1,
+                                    sessionId = sessionId,
+                                    projectId = projectId,
+                                    trackId = trackId,
+                                    trackName = trackName,
+                                    tempPcmPath = targetPcmFile.absolutePath,
+                                    chunkCount = chunkCount.coerceAtLeast(1),
+                                    validBytesCommitted = totalBytes,
+                                    lastCheckpointMs = System.currentTimeMillis(),
+                                    videoPositionMs = videoPositionMs + (elapsedMs - startElapsedMs),
+                                    startOffsetMs = startOffsetMs,
+                                    isActive = true,
+                                )
+                            )
+                        }
+                    }
+                    _state.value = _state.value.copy(
+                        isRecording = false,
+                        isPaused = false,
+                        currentLevel = 0f,
+                        errorMessage = msg,
+                    )
                     onError?.invoke(msg)
                 } finally {
                     recordingFlag = false

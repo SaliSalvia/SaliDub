@@ -63,7 +63,7 @@ fun ProcessingPreviewSheet(
     track: AudioTrackEntity,
     processingStatus: ProcessingStatus,
     previewState: AudioPreviewState,
-    deepFilterActive: Boolean,
+    enhancedNoiseActive: Boolean,
     onTogglePreviewAudio: (String, Int) -> Unit,
     onSelectVersion: (useProcessed: Boolean) -> Unit,
     onToggleDsp: (noiseGate: Boolean, vocalChain: Boolean) -> Unit,
@@ -114,7 +114,7 @@ fun ProcessingPreviewSheet(
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = if (deepFilterActive) "DeepFilterNet فعال" else "DSP استودیویی",
+                        text = if (enhancedNoiseActive) "نویزگیری پیشرفته فعال" else "DSP استودیویی",
                         style = MaterialTheme.typography.labelSmall,
                         color = StudioSuccess,
                     )

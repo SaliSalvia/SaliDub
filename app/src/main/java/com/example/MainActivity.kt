@@ -43,7 +43,6 @@ class MainActivity : ComponentActivity() {
                 val previewState by vm.previewState.collectAsStateWithLifecycle()
                 val exportState by vm.exportState.collectAsStateWithLifecycle()
                 val settings by vm.settings.collectAsStateWithLifecycle()
-                val modelDownloadState by vm.modelDownloadState.collectAsStateWithLifecycle()
 
                 LaunchedEffect(vm) {
                     vm.toastMessage.collect { msg ->
@@ -121,12 +120,8 @@ class MainActivity : ComponentActivity() {
                         is StudioScreen.Settings -> {
                             SettingsScreen(
                                 settings = settings,
-                                downloadState = modelDownloadState,
                                 onBack = { vm.navigateBack() },
                                 onUpdateSettings = { transform -> vm.preferences.update(transform) },
-                                onDownloadModel = { vm.downloadDeepFilterModel() },
-                                onCancelDownload = { vm.cancelModelDownload() },
-                                onRemoveModel = { vm.removeDeepFilterModel() },
                                 onClearCache = { vm.clearTemporaryCache() },
                             )
                         }

@@ -29,7 +29,7 @@ data class DspProcessResult(
  * 100% offline studio vocal DSP processor (chunk-based for low RAM on Redmi Note 9S).
  * Pipeline applied to MICROPHONE tracks:
  *   1. Noise profile estimation from leading silence + smooth spectral noise gate
- *      (enhanced multi-band suppression when optional DeepFilterNet pack is enabled)
+ *      (enhanced multi-band suppression when enhancedNoiseSuppression is enabled)
  *   2. Butterworth High-Pass Filter (~80-100 Hz)
  *   3. Dynamic De-Esser (~5-8 kHz sidechain detector)
  *   4. Vocal Compressor (3:1 - 4:1 ratio, soft knee, smooth attack/release)
@@ -116,7 +116,9 @@ object StudioDspProcessor {
         val sr = AudioFormatSpec.SAMPLE_RATE.toDouble()
         val (offset, dataLen) = WavUtils.wavDataOffsetAndLength(rawWavFile)
         if (dataLen <= 0L) {
+            outProcessedWavFile.parentFile?.mkdirs()
             rawWavFile.copyTo(outProcessedWavFile, overwrite = true)
+            WavUtils.saveWaveform(FloatArray(0), outProcessedWaveformFile)
             return@withContext DspProcessResult(-60f, -60f, -60f, false)
         }
 
@@ -125,7 +127,7 @@ object StudioDspProcessor {
         val noiseFloorRms = estimateNoiseFloorRms(rawWavFile, offset, dataLen)
         val noiseFloorDb = (20.0 * log10(max(noiseFloorRms, 1e-6))).toFloat().coerceIn(-90f, -15f)
         val gateMarginLinear = 10.0.pow(settings.noiseGateMarginDb / 20.0)
-        val enhancedMode = settings.deepFilterEnabled && settings.deepFilterInstalled
+        val enhancedMode = settings.enhancedNoiseSuppression
         val gateThreshold = (noiseFloorRms * gateMarginLinear * if (enhancedMode) 1.25 else 1.0).coerceIn(0.0025, 0.08)
         val gateAttenuationFloor = if (enhancedMode) 0.06 else 0.14
 
@@ -162,9 +164,10 @@ object StudioDspProcessor {
         val outBuf = ByteArray(chunkBytes)
         var processedBytes = 0L
 
-        onProgress(0.32f, if (enhancedMode) "نویزگیری پیشرفته (DeepFilterNet pack)…" else "حذف نویز و زنجیرهٔ ووکال استودیویی…")
+        onProgress(0.32f, if (enhancedMode) "نویزگیری پیشرفتهٔ چندباندی…" else "حذف نویز و زنجیرهٔ ووکال استودیویی…")
         outProcessedWavFile.parentFile?.mkdirs()
 
+        try {
         FileInputStream(rawWavFile).use { input ->
             if (offset > 0L) input.skip(offset)
             FileOutputStream(outProcessedWavFile).use { out ->
@@ -266,6 +269,13 @@ object StudioDspProcessor {
                     onProgress(prog.coerceIn(0.32f, 0.88f), "اعمال فیلتر و اکولایزر استودیویی…")
                 }
             }
+        }
+
+        } catch (t: Throwable) {
+            // Never leave a half-written processed WAV behind if processing is interrupted.
+            runCatching { outProcessedWavFile.delete() }
+            runCatching { outProcessedWaveformFile.delete() }
+            throw t
         }
 
         WavUtils.writeWavHeader(outProcessedWavFile, processedBytes)

@@ -107,6 +107,7 @@ object AudioMixerAndMaster {
         try {
             var maxEndBytes = ((videoDurationMs.coerceAtLeast(1000L) * AudioFormatSpec.BYTES_PER_SECOND) / 1000L)
             maxEndBytes -= (maxEndBytes % 2L)
+            if (maxEndBytes < 2L) maxEndBytes = 2L
 
             for (t in activeTracks) {
                 val chosenPath = if (t.type == TrackType.MICROPHONE && t.useProcessedAudio && !t.processedAudioPath.isNullOrBlank()) {
@@ -119,7 +120,7 @@ object AudioMixerAndMaster {
                 val (offset, len) = WavUtils.wavDataOffsetAndLength(f)
                 val startBytes = ((t.startOffsetMs.coerceAtLeast(0L) * AudioFormatSpec.BYTES_PER_SECOND) / 1000L)
                 val alignedStart = startBytes - (startBytes % 2L)
-                val endBytes = alignedStart + len
+                val endBytes = alignedStart + (len - (len % 2L))
                 if (endBytes > maxEndBytes) maxEndBytes = endBytes
                 sources.add(
                     TrackStreamSource(
@@ -175,6 +176,7 @@ object AudioMixerAndMaster {
                 while (posBytes < maxEndBytes) {
                     val remainingBytes = (maxEndBytes - posBytes).coerceAtMost(chunkBytes.toLong()).toInt()
                     val usableBytes = remainingBytes - (remainingBytes % 2)
+                    if (usableBytes <= 0) break
                     val sampleCount = usableBytes / 2
                     for (i in 0 until sampleCount) mixAccum[i] = 0.0
 
@@ -232,20 +234,11 @@ object AudioMixerAndMaster {
 
             // Compute gated ITU-R BS.1770 integrated loudness (LUFS)
             onProgress(0.58f, "سنجش بلندی صدا (EBU R128)…")
-            val absThreshold = 10.0.pow((-70.0 + 0.691) / 10.0)
-            val absGated = blockMeanSquares.filter { it >= absThreshold }
-            val inputLufs = if (absGated.isEmpty()) {
-                -60.0
-            } else {
-                val ungatedMean = absGated.average()
-                val relThreshold = ungatedMean * 10.0.pow(-10.0 / 10.0)
-                val finalBlocks = absGated.filter { it >= relThreshold }
-                val meanSq = if (finalBlocks.isNotEmpty()) finalBlocks.average() else ungatedMean
-                -0.691 + 10.0 * log10(max(meanSq, 1e-12))
-            }
+            val inputLufs = gatedLufsMean(blockMeanSquares)
+            val rawInputLufs = -0.691 + 10.0 * log10(max(inputLufs, 1e-12))
 
             // Apply normalization gain capped safely so silence/quiet noise isn't blown up
-            val desiredGainDb = (targetLufs - inputLufs).coerceIn(-14.0, 18.0)
+            val desiredGainDb = if (rawInputLufs <= -55.0) 0.0 else (targetLufs - rawInputLufs).coerceIn(-14.0, 18.0)
             val linearGain = 10.0.pow(desiredGainDb / 20.0)
             val ceilingLinear = 10.0.pow(truePeakDb / 20.0) // e.g. -1.0 dBTP = 0.8912
 
@@ -255,8 +248,9 @@ object AudioMixerAndMaster {
             var writtenTotal = 0L
             var prevSample = 0.0
             val outKFilter = KWeightFilter(AudioFormatSpec.SAMPLE_RATE.toDouble())
-            var outEnergySum = 0.0
-            var outSampleCount = 0L
+            var outBlockEnergy = 0.0
+            var outBlockSamples = 0
+            val outBlockMeanSquares = mutableListOf<Double>()
 
             FileInputStream(preMixPcm).use { input ->
                 FileOutputStream(outMasterWavFile).use { out ->
@@ -292,8 +286,13 @@ object AudioMixerAndMaster {
                             if (abs(s) > maxOutPeak) maxOutPeak = abs(s)
 
                             val kw = outKFilter.process(s)
-                            outEnergySum += kw * kw
-                            outSampleCount++
+                            outBlockEnergy += kw * kw
+                            outBlockSamples++
+                            if (outBlockSamples >= blockSamples) {
+                                outBlockMeanSquares.add(outBlockEnergy / outBlockSamples)
+                                outBlockEnergy = 0.0
+                                outBlockSamples = 0
+                            }
 
                             val out16 = (s * 32767.0).toInt().coerceIn(-32768, 32767)
                             outByteBuf[b] = (out16 and 0xFF).toByte()
@@ -308,17 +307,17 @@ object AudioMixerAndMaster {
                 }
             }
 
-            WavUtils.writeWavHeader(outMasterWavFile, writtenTotal)
-            val measuredOutLufs = if (outSampleCount > 0L) {
-                (-0.691 + 10.0 * log10(max(outEnergySum / outSampleCount, 1e-12))).toFloat()
-            } else {
-                targetLufs
+            if (outBlockSamples > 0) {
+                outBlockMeanSquares.add(outBlockEnergy / outBlockSamples)
             }
+
+            WavUtils.writeWavHeader(outMasterWavFile, writtenTotal)
+            val measuredOutLufs = gatedLufs(outBlockMeanSquares, targetLufs)
             val peakOutDb = (20.0 * log10(max(maxOutPeak, 1e-6))).toFloat()
             onProgress(1f, "مسترینگ نهایی آماده است")
 
             MasteringReport(
-                measuredInputLufs = inputLufs.toFloat(),
+                measuredInputLufs = rawInputLufs.toFloat(),
                 outputLufs = measuredOutLufs,
                 appliedGainDb = desiredGainDb.toFloat(),
                 truePeakDb = peakOutDb,
@@ -329,5 +328,27 @@ object AudioMixerAndMaster {
             sources.forEach { runCatching { it.raf.close() } }
             runCatching { preMixPcm.delete() }
         }
+    }
+
+    /**
+     * EBU R128 / ITU-R BS.1770-4 two-stage gated mean-square energy.
+     * Returns mean-square energy of the gated blocks (0.0 for silence).
+     */
+    private fun gatedLufsMean(blockMeanSquares: List<Double>): Double {
+        val absThreshold = 10.0.pow((-70.0 + 0.691) / 10.0)
+        val absGated = blockMeanSquares.filter { it >= absThreshold }
+        if (absGated.isEmpty()) return 1e-12
+        val ungatedMean = absGated.average()
+        val relThreshold = ungatedMean * 10.0.pow(-10.0 / 10.0)
+        val finalBlocks = absGated.filter { it >= relThreshold }
+        val meanSq = if (finalBlocks.isNotEmpty()) finalBlocks.average() else ungatedMean
+        return max(meanSq, 1e-12)
+    }
+
+    private fun gatedLufs(blockMeanSquares: List<Double>, fallbackLufs: Float): Float {
+        if (blockMeanSquares.isEmpty()) return fallbackLufs
+        val meanSq = gatedLufsMean(blockMeanSquares)
+        if (meanSq <= 1e-11) return -70f
+        return (-0.691 + 10.0 * log10(meanSq)).toFloat()
     }
 }

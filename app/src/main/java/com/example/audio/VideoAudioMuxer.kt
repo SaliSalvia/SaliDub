@@ -148,6 +148,12 @@ object VideoAudioMuxer {
 
                 onProgress(1f, "خروجی ویدیو آماده است")
                 outMp4File
+            } catch (t: Throwable) {
+                // Never keep a half-written MP4 that would look like a valid export.
+                runCatching { muxer?.release() }
+                muxer = null
+                runCatching { outMp4File.delete() }
+                throw t
             } finally {
                 runCatching { muxer?.stop() }
                 runCatching { muxer?.release() }
@@ -267,7 +273,7 @@ object VideoAudioMuxer {
 
     suspend fun saveVideoToDeviceDocuments(context: Context, mp4File: File, displayName: String): Uri? =
         withContext(Dispatchers.IO) {
-            val safeName = displayName.replace(Regex("[^a-zA-Z0-9آ-ی _-]"), "_").ifBlank { "SalviaDub" } + ".mp4"
+            val safeName = displayName.replace(Regex("[^a-zA-Z0-9آ-ی _-]"), "_").trim().ifBlank { "SalviaDub" } + ".mp4"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.DISPLAY_NAME, safeName)
@@ -277,18 +283,24 @@ object VideoAudioMuxer {
                 }
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@withContext null
-                resolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(mp4File).use { input -> input.copyTo(out, bufferSize = 32 * 1024) }
+                try {
+                    val stream = resolver.openOutputStream(uri) ?: error("امکان نوشتن در حافظهٔ دستگاه وجود ندارد")
+                    stream.use { out ->
+                        FileInputStream(mp4File).use { input -> input.copyTo(out, bufferSize = 32 * 1024) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    uri
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
                 }
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                uri
             } else {
-                val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "SalviaDub").apply { mkdirs() }
+                val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir, "SalviaDub").apply { mkdirs() }
                 val dest = File(dir, safeName)
                 mp4File.copyTo(dest, overwrite = true)
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", mp4File)
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
             }
         }
 

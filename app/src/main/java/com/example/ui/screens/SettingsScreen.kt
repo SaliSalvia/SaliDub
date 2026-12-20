@@ -22,19 +22,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -43,21 +38,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.audio.WavUtils
-import com.example.data.DeepFilterNetConfig
 import com.example.data.StudioSettings
-import com.example.ui.ModelDownloadState
-import com.example.ui.theme.StudioDanger
 import com.example.ui.theme.StudioMonoStyle
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioOutline
@@ -73,16 +59,11 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
     settings: StudioSettings,
-    downloadState: ModelDownloadState,
     onBack: () -> Unit,
     onUpdateSettings: ((StudioSettings) -> StudioSettings) -> Unit,
-    onDownloadModel: () -> Unit,
-    onCancelDownload: () -> Unit,
-    onRemoveModel: () -> Unit,
     onClearCache: () -> Unit,
 ) {
     BackHandler { onBack() }
-    var editableUrl by remember(settings.deepFilterModelUrl) { mutableStateOf(settings.deepFilterModelUrl) }
 
     Scaffold(
         containerColor = StudioObsidian,
@@ -118,7 +99,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // Optional Neural Noise Suppressor Pack (DeepFilterNet)
+                // Noise reduction profile (fully offline, no download required)
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -134,104 +115,45 @@ fun SettingsScreen(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(Icons.Rounded.AutoFixHigh, null, tint = WaveOriginalTeal, modifier = Modifier.size(20.dp))
-                                    Text("بستهٔ اختیاری DeepFilterNet", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                    Text("نویزگیری و زنجیرهٔ ووکال", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                                 }
                                 Text(
-                                    text = if (settings.deepFilterInstalled) "نصب‌شده" else "آفلاین پایه",
+                                    text = if (settings.enhancedNoiseSuppression) "حالت پیشرفته" else "حالت استاندارد",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (settings.deepFilterInstalled) StudioSuccess else TextSecondary,
+                                    color = if (settings.enhancedNoiseSuppression) StudioSuccess else TextSecondary,
                                 )
                             }
 
                             Text(
-                                text = "نویزگیر عصبی (${DeepFilterNetConfig.REPO_LABEL}). پس از دانلود یک‌باره، به‌صورت کاملاً آفلاین در مرحلهٔ حذف نویز فعال می‌شود. بدون نصب هم زنجیرهٔ استودیویی پایه حرفه‌ای کار می‌کند.",
+                                text = "پروفایل نویز از سکوت ابتدای هر ضبط ساخته می‌شود. حالت پیشرفته گیت سخت‌گیرانه‌تر و سرکوب چندباندی را برای محیط‌های پرنویز فعال می‌کند؛ همه‌چیز روی گوشی و بدون اینترنت اجرا می‌شود.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
 
-                            OutlinedTextField(
-                                value = editableUrl,
-                                onValueChange = {
-                                    editableUrl = it
-                                    onUpdateSettings { s -> s.copy(deepFilterModelUrl = it) }
-                                },
-                                label = { Text("آدرس فایل مدل (قابل ویرایش)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("deepfilternet_url_input"),
-                                textStyle = StudioMonoStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("نویزگیری پیشرفته (چندباندی)", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                                    Text("مناسب اتاق پرسروصدا • کمی محافظه‌کارتر روی صدای تنفس", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                }
+                                Switch(
+                                    checked = settings.enhancedNoiseSuppression,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(enhancedNoiseSuppression = v) } },
+                                    modifier = Modifier.testTag("enhanced_noise_switch"),
+                                    colors = SwitchDefaults.colors(checkedTrackColor = WaveOriginalTeal, checkedThumbColor = StudioObsidian),
+                                )
+                            }
+
+                            SettingSlider(
+                                label = "حساسیت گیت نویز (بالاتر = سخت‌گیرتر)",
+                                valueLabel = String.format(Locale.US, "%.1f dB", settings.noiseGateMarginDb),
+                                value = settings.noiseGateMarginDb,
+                                range = 3f..12f,
+                                onChange = { v -> onUpdateSettings { it.copy(noiseGateMarginDb = v) } },
                             )
-
-                            if (downloadState.isDownloading) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (downloadState.progress >= 0f) {
-                                        LinearProgressIndicator(
-                                            progress = { downloadState.progress },
-                                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                                            color = WaveOriginalTeal,
-                                            trackColor = StudioOutline,
-                                        )
-                                    } else {
-                                        LinearProgressIndicator(
-                                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                                            color = WaveOriginalTeal,
-                                            trackColor = StudioOutline,
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "دریافت‌شده: ${WavUtils.formatBytes(downloadState.downloadedBytes)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextSecondary,
-                                        )
-                                        OutlinedButton(onClick = onCancelDownload, modifier = Modifier.height(48.dp)) {
-                                            Text("لغو", color = StudioDanger)
-                                        }
-                                    }
-                                }
-                            } else if (settings.deepFilterInstalled) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column {
-                                        Text("استفاده از DeepFilterNet در پردازش", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                                        Text("حجم بسته: ${WavUtils.formatBytes(settings.deepFilterSizeBytes)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                    }
-                                    Switch(
-                                        checked = settings.deepFilterEnabled,
-                                        onCheckedChange = { on -> onUpdateSettings { it.copy(deepFilterEnabled = on) } },
-                                        colors = SwitchDefaults.colors(checkedTrackColor = WaveOriginalTeal, checkedThumbColor = StudioObsidian),
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = onRemoveModel,
-                                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Icon(Icons.Rounded.DeleteOutline, null, tint = StudioDanger, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("حذف بسته از حافظه", color = StudioDanger)
-                                }
-                            } else {
-                                Button(
-                                    onClick = onDownloadModel,
-                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("download_deepfilternet_button"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = WaveOriginalTeal, contentColor = StudioObsidian),
-                                ) {
-                                    Icon(Icons.Rounded.Download, null, modifier = Modifier.size(19.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("دانلود یک‌بارهٔ بسته", style = MaterialTheme.typography.labelLarge)
-                                }
-                            }
-
-                            downloadState.errorMessage?.let { err ->
-                                Text(err, style = MaterialTheme.typography.labelSmall, color = StudioDanger)
-                            }
                         }
                     }
                 }
@@ -312,17 +234,13 @@ fun SettingsScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                Icon(Icons.Rounded.CheckCircle, null, tint = StudioSuccess, modifier = Modifier.size(18.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("پردازش قطعه‌ای کم‌مصرف (Chunk-Based)", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                                    Text("مناسب گوشی‌های ۴ تا ۶ گیگ رم مثل Redmi Note 9S", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                    Text("پردازش قطعه‌ای کم‌مصرف (Chunk-Based) همیشه فعال است", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                                    Text("تمام مراحل ضبط، نویزگیری، میکس و کپی تصویر جریانی هستند؛ مناسب گوشی‌های ۴ تا ۶ گیگ رم مثل Redmi Note 9S", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                                 }
-                                Switch(
-                                    checked = settings.lowMemoryChunkMode,
-                                    onCheckedChange = { v -> onUpdateSettings { it.copy(lowMemoryChunkMode = v) } },
-                                    colors = SwitchDefaults.colors(checkedTrackColor = StudioSuccess, checkedThumbColor = StudioObsidian),
-                                )
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -354,7 +272,7 @@ fun SettingsScreen(
 
                 item {
                     Text(
-                        text = "SalviaDub • پردازش بومی اندروید (MediaCodec / MediaMuxer) بدون افت کیفیت تصویر",
+                        text = "SalviaDub • پردازش بومی اندروید (MediaCodec / MediaMuxer) بدون افت کیفیت تصویر و بدون دسترسی به اینترنت",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted,
                         modifier = Modifier.padding(vertical = 6.dp),
