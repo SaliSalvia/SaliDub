@@ -9,12 +9,11 @@ import com.example.audio.AudioMixerAndMaster
 import com.example.audio.AudioPreviewPlayer
 import com.example.audio.ChunkedAudioRecorder
 import com.example.audio.MasteringReport
-import com.example.audio.ModelPackDownloader
+import com.example.audio.StudioDspProcessor
 import com.example.audio.VideoAudioMuxer
 import com.example.audio.VideoInspector
 import com.example.audio.WavUtils
 import com.example.audio.WaveformExtractor
-import com.example.audio.StudioDspProcessor
 import com.example.data.AppDatabase
 import com.example.data.AudioTrackEntity
 import com.example.data.CrashRecoveryManifestEntity
@@ -23,6 +22,7 @@ import com.example.data.SalviaDubRepository
 import com.example.data.StudioPreferences
 import com.example.data.StudioSettings
 import com.example.data.TrackType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,14 +65,6 @@ data class ExportUiState(
     val errorMessage: String? = null,
 )
 
-data class ModelDownloadState(
-    val isDownloading: Boolean = false,
-    val progress: Float = 0f,
-    val downloadedBytes: Long = 0L,
-    val totalBytes: Long = -1L,
-    val errorMessage: String? = null,
-)
-
 @OptIn(ExperimentalCoroutinesApi::class)
 class SalviaDubViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application.applicationContext
@@ -86,11 +79,9 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _backStack = MutableStateFlow<List<StudioScreen>>(listOf(StudioScreen.Home))
-    val currentScreen: StateFlow<StudioScreen> = MutableStateFlow<StudioScreen>(StudioScreen.Home).also { state ->
-        viewModelScope.launch {
-            _backStack.collect { stack -> state.value = stack.lastOrNull() ?: StudioScreen.Home }
-        }
-    }
+    val currentScreen: StateFlow<StudioScreen> = _backStack
+        .map { it.lastOrNull() ?: StudioScreen.Home }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, StudioScreen.Home)
 
     private val _activeProjectId = MutableStateFlow<Long?>(null)
     val activeProject: StateFlow<DubProjectEntity?> = _activeProjectId
@@ -116,9 +107,6 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
     private val _exportState = MutableStateFlow(ExportUiState())
     val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
 
-    private val _modelDownloadState = MutableStateFlow(ModelDownloadState())
-    val modelDownloadState: StateFlow<ModelDownloadState> = _modelDownloadState.asStateFlow()
-
     private val _previewSheetTrack = MutableStateFlow<AudioTrackEntity?>(null)
     val previewSheetTrack: StateFlow<AudioTrackEntity?> = _previewSheetTrack.asStateFlow()
 
@@ -141,7 +129,6 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
     private var activeRecordPcmFile: File? = null
     private var isFinalizingRecording: Boolean = false
     private var waveformExtractJob: Job? = null
-    private var downloadJob: Job? = null
 
     fun navigateTo(screen: StudioScreen) {
         previewPlayer.stop()
@@ -151,7 +138,9 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
         if (screen is StudioScreen.Export) {
             _exportState.value = ExportUiState()
         }
-        _backStack.value = _backStack.value + screen
+        val stack = _backStack.value
+        if (stack.lastOrNull() == screen) return
+        _backStack.value = stack + screen
     }
 
     fun navigateBack(): Boolean {
@@ -164,11 +153,10 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
         return if (stack.size > 1) {
             val next = stack.dropLast(1)
             _backStack.value = next
-            val top = next.last()
-            if (top is StudioScreen.Workspace) {
-                openProjectInternal(top.projectId)
-            } else if (top is StudioScreen.Home) {
-                _activeProjectId.value = null
+            when (val top = next.last()) {
+                is StudioScreen.Workspace -> openProjectInternal(top.projectId)
+                is StudioScreen.Home -> _activeProjectId.value = null
+                else -> Unit
             }
             true
         } else {
@@ -197,6 +185,8 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
                 )
                 val id = repository.insertProject(project)
                 navigateTo(StudioScreen.Workspace(id))
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 _toastMessage.tryEmit("خطا در وارد کردن ویدیو: ${t.localizedMessage ?: "نامشخص"}")
             } finally {
@@ -231,8 +221,14 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                     if (_activeProjectId.value == projectId) {
                         _originalWaveform.value = extracted
-                        repository.updateProject(project.copy(originalWaveformPath = wfFile.absolutePath))
+                        if (extracted.isNotEmpty()) {
+                            repository.updateProject(project.copy(originalWaveformPath = wfFile.absolutePath))
+                        }
                     }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    _toastMessage.tryEmit("استخراج نوار موج انجام نشد: ${t.localizedMessage ?: "خطای ناشناخته"}")
                 } finally {
                     if (_activeProjectId.value == projectId) {
                         _isExtractingWaveform.value = false
@@ -252,6 +248,9 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun deleteProject(project: DubProjectEntity) {
         viewModelScope.launch {
+            if (activeRecovery.value?.projectId == project.id) {
+                repository.clearRecovery(deleteTempFile = true)
+            }
             repository.deleteProjectAndFiles(project)
             _toastMessage.tryEmit("پروژه حذف شد.")
         }
@@ -288,6 +287,7 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun resumeCrashRecovery(manifest: CrashRecoveryManifestEntity) {
+        if (recordingState.value.isRecording || isFinalizingRecording) return
         viewModelScope.launch {
             val proj = repository.getProject(manifest.projectId)
             if (proj == null) {
@@ -349,7 +349,8 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
                 val rawWav = File(tracksDir, "mic_raw_${projectId}_$ts.wav")
                 val rawWf = File(wfDir, "mic_raw_${projectId}_$ts.wf")
 
-                val durationMs = recorder.stopAndFinalize(rawWav)
+                // Wrapping the PCM stream into a WAV is disk I/O: keep it off the main thread.
+                val durationMs = withContext(Dispatchers.IO) { recorder.stopAndFinalize(rawWav) }
                 repository.clearRecovery(deleteTempFile = false)
 
                 if (durationMs < 200L) {
@@ -380,6 +381,10 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
                 if (rawPeaks.isNotEmpty()) {
                     processMicrophoneTrack(savedTrack, openPreviewAfter = true)
                 }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                _toastMessage.tryEmit("خطا در ذخیرهٔ ضبط: ${t.localizedMessage ?: "نامشخص"}")
             } finally {
                 isFinalizingRecording = false
             }
@@ -427,6 +432,8 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
                     _previewSheetTrack.value = updated
                 }
                 _toastMessage.tryEmit("پردازش استودیویی با موفقیت انجام شد.")
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 _toastMessage.tryEmit("خطا در پردازش صدا: ${t.localizedMessage ?: "نامشخص"}")
             } finally {
@@ -447,6 +454,11 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
                 val outWf = File(wfDir, "bgm_${proj.id}_$ts.wf")
 
                 val durationMs = WaveformExtractor.decodeAudioUriToWav(context, uri, outWav, outWf)
+                if (durationMs < 100L) {
+                    runCatching { outWav.delete() }
+                    runCatching { outWf.delete() }
+                    error("فایل صوتی خالی یا غیرقابل خواندن است")
+                }
                 val label = VideoInspector.resolveDisplayName(context, uri)
                     ?.substringBeforeLast('.')
                     ?.take(28)
@@ -471,6 +483,8 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
                 )
                 repository.insertTrack(track)
                 _toastMessage.tryEmit("فایل صوتی اضافه شد (فقط کنترل ولوم اعمال می‌شود).")
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 _toastMessage.tryEmit("خطا در ایمپورت صدا: ${t.localizedMessage ?: "فرمت پشتیبانی نمی‌شود"}")
             } finally {
@@ -537,6 +551,10 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
         val proj = activeProject.value ?: return
         val tracks = activeTracks.value
         if (_exportState.value.isExporting) return
+        if (!File(proj.localVideoPath).exists()) {
+            _exportState.value = ExportUiState(errorMessage = "فایل ویدیوی این پروژه پیدا نشد. لطفاً ویدیو را دوباره وارد کنید.")
+            return
+        }
 
         viewModelScope.launch {
             _exportState.value = ExportUiState(isExporting = true, progress = 0.04f, stageLabel = "آماده‌سازی میکس نهایی…")
@@ -567,6 +585,12 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
                     },
                 )
 
+                // Remove the previous export file of this project so storage does not grow forever.
+                val previousExport = proj.lastExportPath
+                if (!previousExport.isNullOrBlank() && previousExport != outMp4.absolutePath) {
+                    runCatching { File(previousExport).delete() }
+                }
+
                 repository.updateProject(
                     proj.copy(
                         lastExportPath = outMp4.absolutePath,
@@ -583,7 +607,10 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
                     outputMp4Path = outMp4.absolutePath,
                     report = report,
                 )
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
+                runCatching { outMp4.delete() }
                 _exportState.value = ExportUiState(
                     isExporting = false,
                     errorMessage = t.localizedMessage ?: "خطا در ساخت فایل نهایی",
@@ -598,7 +625,9 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
         val path = _exportState.value.outputMp4Path ?: return
         val projTitle = activeProject.value?.title ?: "SalviaDub"
         viewModelScope.launch {
-            val uri = VideoAudioMuxer.saveVideoToDeviceDocuments(context, File(path), "SalviaDub_$projTitle")
+            val uri = runCatching {
+                VideoAudioMuxer.saveVideoToDeviceDocuments(context, File(path), "SalviaDub_$projTitle")
+            }.getOrNull()
             if (uri != null) {
                 _exportState.value = _exportState.value.copy(savedUri = uri)
                 _toastMessage.tryEmit("ویدیو در پوشه Movies/SalviaDub ذخیره شد.")
@@ -612,46 +641,7 @@ class SalviaDubViewModel(application: Application) : AndroidViewModel(applicatio
         val path = _exportState.value.outputMp4Path ?: return null
         val file = File(path)
         if (!file.exists()) return null
-        return VideoAudioMuxer.buildShareIntent(context, file)
-    }
-
-    fun downloadDeepFilterModel() {
-        if (_modelDownloadState.value.isDownloading) return
-        val url = settings.value.deepFilterModelUrl.trim()
-        downloadJob = viewModelScope.launch {
-            _modelDownloadState.value = ModelDownloadState(isDownloading = true, progress = 0f)
-            val result = ModelPackDownloader.downloadModelPack(url, preferences.modelFile) { prog, down, total ->
-                _modelDownloadState.value = ModelDownloadState(
-                    isDownloading = true,
-                    progress = prog,
-                    downloadedBytes = down,
-                    totalBytes = total,
-                )
-            }
-            result.onSuccess { bytes ->
-                preferences.refreshModelState()
-                preferences.update { it.copy(deepFilterEnabled = true) }
-                _modelDownloadState.value = ModelDownloadState()
-                _toastMessage.tryEmit("بستهٔ DeepFilterNet دریافت شد (${WavUtils.formatBytes(bytes)}).")
-            }.onFailure { err ->
-                _modelDownloadState.value = ModelDownloadState(
-                    isDownloading = false,
-                    errorMessage = err.localizedMessage ?: "خطا در دانلود مدل",
-                )
-            }
-        }
-    }
-
-    fun cancelModelDownload() {
-        downloadJob?.cancel()
-        downloadJob = null
-        _modelDownloadState.value = ModelDownloadState()
-    }
-
-    fun removeDeepFilterModel() {
-        runCatching { preferences.modelFile.delete() }
-        preferences.refreshModelState()
-        _toastMessage.tryEmit("بستهٔ DeepFilterNet حذف شد؛ پردازشگر استودیویی پایه فعال است.")
+        return runCatching { VideoAudioMuxer.buildShareIntent(context, file) }.getOrNull()
     }
 
     fun clearTemporaryCache() {

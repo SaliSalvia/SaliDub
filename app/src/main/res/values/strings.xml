@@ -30,6 +30,4 @@
     <string name="share_video">اشتراک‌گذاری</string>
     <string name="mic_permission_required">برای ضبط صدا، دسترسی به میکروفون لازم است.</string>
     <string name="grant_permission">اجازه دسترسی</string>
-    <string name="deepfilternet_title">نویزگیر عصبی DeepFilterNet</string>
-    <string name="deepfilternet_subtitle">بستهٔ اختیاری (مجوز MIT). پس از دانلود یک‌باره، به‌صورت آفلاین جایگزین نویزگیر پایه می‌شود.</string>
 </resources>

@@ -668,7 +668,7 @@ fun WorkspaceScreen(
             track = track,
             processingStatus = processingStatus,
             previewState = previewState,
-            deepFilterActive = settings.deepFilterEnabled && settings.deepFilterInstalled,
+            enhancedNoiseActive = settings.enhancedNoiseSuppression,
             onTogglePreviewAudio = onTogglePreviewAudio,
             onSelectVersion = { useProc -> onSelectVersion(track, useProc) },
             onToggleDsp = { ng, vc -> onToggleDsp(track, ng, vc) },

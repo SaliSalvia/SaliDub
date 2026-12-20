@@ -1,37 +1,107 @@
-name: Build Android APK
+name: SalviaDub CI & Release
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, 'freebuff/**' ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: salviadub-${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    name: Test & Build APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    # `secrets` cannot be referenced inside `if:` expressions, so the presence
+    # check is computed once here and gated on the resulting env flag below.
+    env:
+      HAS_RELEASE_SIGNING: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Robolectric runs the unit tests against Android SDK 36, which needs a
+      # Java 21 runtime. Gradle and AGP 9 also run on 21.
       - name: Set up JDK 21 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
+      # Wire up the Android SDK that ships with the GitHub runner image.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK not found at $SDK"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER_DIR=""
+          for dir in "$SDK/cmdline-tools/latest/bin" "$SDK"/cmdline-tools/*/bin "$SDK/tools/bin"; do
+            if [ -x "$dir/sdkmanager" ]; then
+              SDKMANAGER_DIR="$dir"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER_DIR" ]; then
+            echo "::error::sdkmanager not found under $SDK"
+            exit 1
+          fi
+          echo "$SDKMANAGER_DIR" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+      - name: Install required Android SDK packages
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          # compileSdk is API 37.0 (see app/build.gradle.kts); AGP also uses Build-Tools 36.0.0.
+          sdkmanager --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "build-tools;36.0.0"
+          sdkmanager --list_installed
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-home-cache-cleanup: true
+
+      # Single source of truth for the version: app/build.gradle.kts.
+      # On a tag push the tag MUST be `v<versionName>`; otherwise the release is
+      # stopped before any build so the tag and the APK can never drift apart.
+      - name: Read version and enforce tag gate
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION_CODE="$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)"
+          VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)"
+          test -n "$VERSION_CODE"
+          test -n "$VERSION_NAME"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF}" == refs/tags/v* && "${GITHUB_REF_NAME}" != "v${VERSION_NAME}" ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match versionName v${VERSION_NAME} in app/build.gradle.kts"
+            exit 1
+          fi
+          echo "SalviaDub versionName=${VERSION_NAME} versionCode=${VERSION_CODE}"
+
+      - name: Require release signing on tags
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_SIGNING != 'true' }}
+        run: |
+          echo "::error::Release signing is not configured. Add RELEASE_KEYSTORE_BASE64, STORE_PASSWORD and KEY_PASSWORD as repository secrets."
+          exit 1
 
       - name: Prepare debug keystore
         run: |
@@ -48,15 +118,108 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --console=plain --stacktrace
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug --no-daemon --console=plain --stacktrace
 
-      - name: Upload SalviaDub Debug APK
+      - name: Collect Debug APK
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/SalviaDub-debug.apk
+          ls -lh dist
+
+      - name: Build Signed Release APK
+        if: ${{ env.HAS_RELEASE_SIGNING == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+          keytool -list -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload > /dev/null
+          ./gradlew :app:assembleRelease --no-daemon --console=plain --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk dist/SalviaDub-release.apk
+          ls -lh dist
+
+      - name: Verify APK artifacts and release metadata
+        if: ${{ success() && hashFiles('dist/*.apk') != '' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(dist/*.apk)
+          test "${#apks[@]}" -gt 0
+          for apk in "${apks[@]}"; do
+            test -s "$apk"
+            echo "OK: $apk ($(stat -c%s "$apk") bytes)"
+          done
+
+          APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/37.0.0/aapt"
+          test -x "$APKSIGNER"
+          test -x "$AAPT"
+
+          if [ -f dist/SalviaDub-release.apk ]; then
+            "$APKSIGNER" verify --verbose --print-certs dist/SalviaDub-release.apk
+            BADGING="$("$AAPT" dump badging dist/SalviaDub-release.apk)"
+            EXPECTED="package: name='com.aistudio.salviadub.vxrkmp' versionCode='${{ steps.version.outputs.code }}' versionName='${{ steps.version.outputs.name }}'"
+            grep -F "$EXPECTED" <<< "$BADGING"
+            if grep -q "uses-permission: name='android.permission.INTERNET'" <<< "$BADGING"; then
+              echo "::error::Release APK must not request the INTERNET permission."
+              exit 1
+            fi
+            echo "Verified release metadata: $EXPECTED"
+          fi
+
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload test reports on failure
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: SalviaDub-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: SalviaDub-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload APK Artifacts
+        if: ${{ always() && hashFiles('dist/*.apk') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: SalviaDub-APK
+          path: dist/*
           if-no-files-found: error
           retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: SalviaDub-APK
+          path: dist
+
+      - name: Ensure signed Release APK is present
+        run: |
+          set -euo pipefail
+          test -s dist/SalviaDub-release.apk
+          ls -lh dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: SalviaDub ${{ github.ref_name }}
+          files: |
+            dist/SalviaDub-release.apk
+            dist/SalviaDub-debug.apk
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
