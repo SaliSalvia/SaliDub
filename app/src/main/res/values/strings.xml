@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">SalviaDub</string>
+    <string name="app_tagline">استودیوی دوبله و صداگذاری آفلاین</string>
+    <string name="import_video">وارد کردن ویدیو از گالری</string>
+    <string name="recent_projects">پروژه‌های قبلی</string>
+    <string name="no_projects_title">هنوز پروژه‌ای ندارید</string>
+    <string name="no_projects_subtitle">یک ویدیو از گالری انتخاب کنید تا دوبله، گویندگی و میکس استودیویی را کاملاً آفلاین شروع کنید.</string>
+    <string name="offline_badge">۱۰۰٪ آفلاین</string>
+    <string name="settings">تنظیمات</string>
+    <string name="export">خروجی</string>
+    <string name="back">بازگشت</string>
+    <string name="record">ضبط صدا</string>
+    <string name="stop_recording">توقف ضبط</string>
+    <string name="pause">توقف موقت</string>
+    <string name="resume">ادامه</string>
+    <string name="play">پخش</string>
+    <string name="loop">تکرار</string>
+    <string name="add_mic_track">لاین میکروفون جدید</string>
+    <string name="import_audio_track">ایمپورت فایل صوتی</string>
+    <string name="original_audio">صدای اصلی ویدیو</string>
+    <string name="live_recording">صدای در حال ضبط</string>
+    <string name="before_raw">قبل (خام)</string>
+    <string name="after_studio">بعد (استودیویی)</string>
+    <string name="crash_recovery_title">ضبط ناتمام پیدا شد</string>
+    <string name="crash_recovery_subtitle">یک جلسهٔ ضبط در حین کار قطع شده است. برای اطمینان حدود ۲.۵ ثانیهٔ آخر کنار گذاشته می‌شود و از همان‌جا ادامه می‌یابد.</string>
+    <string name="crash_recovery_resume">ادامه از ضبط قطع‌شده</string>
+    <string name="crash_recovery_discard">حذف جلسهٔ ناقص</string>
+    <string name="export_notice">ممکنه چند ثانیه تا چند دقیقه طول بکشد، لطفاً اپ را نبندید.</string>
+    <string name="save_to_device">ذخیره در دستگاه</string>
+    <string name="share_video">اشتراک‌گذاری</string>
+    <string name="mic_permission_required">برای ضبط صدا، دسترسی به میکروفون لازم است.</string>
+    <string name="grant_permission">اجازه دسترسی</string>
+    <string name="deepfilternet_title">نویزگیر عصبی DeepFilterNet</string>
+    <string name="deepfilternet_subtitle">بستهٔ اختیاری (مجوز MIT). پس از دانلود یک‌باره، به‌صورت آفلاین جایگزین نویزگیر پایه می‌شود.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "SalviaDub",
+  "description": "استودیوی حرفه‌ای ترجمه، گویندگی و صداگذاری روی ویدیو — ۱۰۰٪ آفلاین روی اندروید",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
